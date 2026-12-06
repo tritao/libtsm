@@ -50,7 +50,8 @@ static tsm_age_t screen_draw(struct tsm_screen *con,
 	unsigned int cur_x, cur_y;
 	unsigned int i, j, k;
 	struct line *line, *next_line = NULL;
-	struct cell *cell, empty;
+	const struct cell *cell;
+	struct cell scratch;
 	struct tsm_screen_attr attr;
 	int ret, warned = 0;
 	const uint32_t *ch;
@@ -62,8 +63,6 @@ static tsm_age_t screen_draw(struct tsm_screen *con,
 
 	if (!con || !draw_cb)
 		return 0;
-
-	screen_cell_init(con, &empty);
 
 	cur_x = con->cursor_x;
 	if (con->cursor_x >= con->size_x)
@@ -113,10 +112,7 @@ static tsm_age_t screen_draw(struct tsm_screen *con,
 		}
 
 		for (j = 0; j < con->size_x; ++j) {
-			if (j < line->size)
-				cell = &line->cells[j];
-			else
-				cell = &empty;
+			cell = line_draw_cell(con, line, j, &scratch);
 
 			memcpy(&attr, &cell->attr, sizeof(attr));
 			attr.selected = false;
@@ -265,7 +261,8 @@ const struct tsm_screen_cell *tsm_screen_draw2(struct tsm_screen *con)
 {
 	unsigned int i, j, k;
 	struct line *line, *next_line = NULL;
-	struct cell *cell, empty;
+	const struct cell *cell;
+	struct cell empty, scratch;
 	struct tsm_screen_cell *out;
 	bool in_sel = false, sel_start = false, sel_end = false;
 	bool inverse = false;
@@ -319,9 +316,8 @@ const struct tsm_screen_cell *tsm_screen_draw2(struct tsm_screen *con)
 		for (j = 0; j < con->size_x; ++j) {
 			out = &con->cells[i * con->size_x + j];
 			/* don't handle multiple codepoints yet */
-			if (j < line->size && line->cells[j].ch <= TSM_UCS4_MAX)
-				cell = &line->cells[j];
-			else
+			cell = line_draw_cell(con, line, j, &scratch);
+			if (cell->ch > TSM_UCS4_MAX)
 				cell = &empty;
 			out->ch = cell->ch ? cell->ch : ' ';
 			out->attr2.bold = cell->attr.bold;

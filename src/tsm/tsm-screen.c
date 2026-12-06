@@ -153,6 +153,7 @@ static int line_new(struct tsm_screen *con, struct line **out,
 	line->sb_id = 0;
 	line->size = width;
 	line->age = con->age_cnt;
+	line->packed = NULL;
 
 	line->cells = malloc(sizeof(struct cell) * width);
 	if (!line->cells) {
@@ -170,6 +171,7 @@ static int line_new(struct tsm_screen *con, struct line **out,
 static void line_free(struct line *line)
 {
 	free(line->cells);
+	free(line->packed);
 	free(line);
 }
 
@@ -213,29 +215,175 @@ static void clear_selection_on_line(struct tsm_screen *con, struct line *line)
 		con->sel_end.line = NULL;
 }
 
-/* A scrollback line keeps only the cells that were written: trailing blank
- * cells in the default attributes draw exactly like the renderer's empty
- * cell, so dropping them bounds the scrollback's memory by what was written
- * rather than by the screen width. remove_from_sb() grows a line back when it
- * returns to the screen. At least one cell stays. */
-static void line_trim(struct tsm_screen *con, struct line *line)
-{
-	unsigned int size = line->size;
-	struct cell *tmp;
+/* A scrollback line keeps only the cells that were written. Its trailing
+ * blank cells, those that share the attributes of its last cell, are dropped
+ * and their attributes kept once as the line's tail: a cell past the stored
+ * ones draws as a blank in the tail's attributes, so the line looks the same
+ * while its memory is bounded by what was written rather than by the screen
+ * width. At least one cell stays.
+ *
+ * What stays is packed, since a struct cell is 24 bytes while most scrollback
+ * cells share their attributes with their neighbours and hold a narrow
+ * character. A packed line is a struct line_pack, its attribute runs, then
+ * one byte per cell when every cell is a width-1 symbol below 256, or else a
+ * 32-bit symbol per cell followed by a width byte per cell. Its cells take
+ * the line's age, which is raised to the newest cell's when the line is
+ * packed. remove_from_sb() unpacks a line that returns to the screen. */
+struct line_pack {
+	uint32_t runs;			/* number of attribute runs */
+	uint32_t wide;			/* 32-bit symbols and widths */
+	struct tsm_screen_attr tail;	/* attributes past the stored cells */
+};
 
-	while (size > 1) {
-		struct cell *cell = &line->cells[size - 1];
-		if ((cell->ch != 0 && cell->ch != ' ') || cell->width != 1 ||
-		    memcmp(&cell->attr, &con->def_attr, sizeof(cell->attr)))
-			break;
-		--size;
+struct line_pack_run {
+	uint32_t start;			/* first cell of the run */
+	struct tsm_screen_attr attr;
+};
+
+static struct line_pack_run *pack_runs(const struct line_pack *pack)
+{
+	return (struct line_pack_run *)(pack + 1);
+}
+
+static unsigned char *pack_symbols(const struct line_pack *pack)
+{
+	return (unsigned char *)(pack_runs(pack) + pack->runs);
+}
+
+void line_packed_cell(const struct line *line, unsigned int x,
+		      struct cell *out)
+{
+	const struct line_pack *pack = (const struct line_pack *)line->packed;
+	const struct line_pack_run *runs = pack_runs(pack);
+	const unsigned char *symbols = pack_symbols(pack);
+	uint32_t low = 0, high = pack->runs - 1;
+
+	while (low < high) {
+		uint32_t middle = low + (high - low + 1) / 2;
+		if (runs[middle].start <= x)
+			low = middle;
+		else
+			high = middle - 1;
 	}
-	if (size == line->size)
+	memcpy(&out->attr, &runs[low].attr, sizeof(out->attr));
+	out->age = line->age;
+	if (pack->wide) {
+		memcpy(&out->ch, symbols + (size_t)x * sizeof(uint32_t),
+		       sizeof(uint32_t));
+		out->width = symbols[(size_t)line->size * sizeof(uint32_t) + x];
+	} else {
+		out->ch = symbols[x];
+		out->width = 1;
+	}
+}
+
+const struct cell *line_draw_cell(struct tsm_screen *con,
+				  const struct line *line, unsigned int x,
+				  struct cell *scratch)
+{
+	if (x < line->size)
+		return line_cell(line, x, scratch);
+	screen_cell_init(con, scratch);
+	if (line->packed)
+		memcpy(&scratch->attr,
+		       &((const struct line_pack *)line->packed)->tail,
+		       sizeof(scratch->attr));
+	return scratch;
+}
+
+static bool cell_blank(const struct cell *cell)
+{
+	return (cell->ch == 0 || (cell->ch == ' ' && !cell->attr.underline)) &&
+	       cell->width == 1;
+}
+
+static void line_pack(struct tsm_screen *con, struct line *line)
+{
+	unsigned int size = line->size, x, runs = 1;
+	bool wide = false;
+	struct line_pack *pack;
+	struct line_pack_run *run;
+	unsigned char *symbols;
+	struct tsm_screen_attr tail;
+	tsm_age_t age = line->age;
+
+	if (!line->cells || !size)
 		return;
-	tmp = realloc(line->cells, size * sizeof(struct cell));
-	if (tmp)
-		line->cells = tmp;
+	/* A line that ends in written cells keeps the attributes a widening
+	 * resize would have given its new cells. */
+	memcpy(&tail, &con->def_attr, sizeof(tail));
+	/* A soft-wrapped line's blanks run on into the next line: they stay. */
+	if (!line->soft_wrapped && cell_blank(&line->cells[size - 1])) {
+		memcpy(&tail, &line->cells[size - 1].attr, sizeof(tail));
+		while (size > 1 && cell_blank(&line->cells[size - 1]) &&
+		       !memcmp(&line->cells[size - 1].attr, &tail, sizeof(tail)))
+			--size;
+	}
+	for (x = 0; x < size; ++x) {
+		const struct cell *cell = &line->cells[x];
+		if (cell->ch > 255 || cell->width != 1)
+			wide = true;
+		if (x && memcmp(&cell->attr, &line->cells[x - 1].attr,
+				sizeof(cell->attr)))
+			++runs;
+		if (cell->age > age)
+			age = cell->age;
+	}
+	pack = malloc(sizeof(*pack) + runs * sizeof(*run) +
+		      (size_t)size * (wide ? sizeof(uint32_t) + 1 : 1));
+	if (!pack)
+		return;
+	pack->runs = runs;
+	pack->wide = wide;
+	memcpy(&pack->tail, &tail, sizeof(tail));
+	run = pack_runs(pack);
+	symbols = pack_symbols(pack);
+	for (x = 0; x < size; ++x) {
+		const struct cell *cell = &line->cells[x];
+		if (!x || memcmp(&cell->attr, &line->cells[x - 1].attr,
+				 sizeof(cell->attr))) {
+			run->start = x;
+			memcpy(&run->attr, &cell->attr, sizeof(run->attr));
+			++run;
+		}
+		if (wide) {
+			memcpy(symbols + (size_t)x * sizeof(uint32_t), &cell->ch,
+			       sizeof(uint32_t));
+			symbols[(size_t)size * sizeof(uint32_t) + x] =
+				(unsigned char)cell->width;
+		} else {
+			symbols[x] = (unsigned char)cell->ch;
+		}
+	}
+	free(line->cells);
+	line->cells = NULL;
+	line->packed = (unsigned char *)pack;
 	line->size = size;
+	line->age = age;
+}
+
+/* Gives a packed line its cell array back, at least width cells wide: the
+ * cells past the stored ones are blanks in the tail's attributes. */
+static int line_unpack(struct tsm_screen *con, struct line *line,
+		       unsigned int width)
+{
+	struct cell *cells;
+	unsigned int x;
+
+	if (line->cells)
+		return 0;
+	if (width < line->size)
+		width = line->size;
+	cells = malloc(width * sizeof(struct cell));
+	if (!cells)
+		return -ENOMEM;
+	for (x = 0; x < width; ++x)
+		line_draw_cell(con, line, x, &cells[x]);
+	free(line->packed);
+	line->packed = NULL;
+	line->cells = cells;
+	line->size = width;
+	return 0;
 }
 
 /* This links the given line into the scrollback-buffer */
@@ -271,7 +419,7 @@ static void link_to_scrollback(struct tsm_screen *con, struct line *line)
 		line_free(tmp);
 	}
 
-	line_trim(con, line);
+	line_pack(con, line);
 	line->sb_id = ++con->sb.last_id;
 	shl_dlist_link_tail(&con->sb.list, &line->list);
 	++con->sb.count;
@@ -296,6 +444,8 @@ static void remove_from_sb(struct tsm_screen *con, unsigned int num)
 	while (num--) {
 		tmp = shl_dlist_last(&con->sb.list, struct line, list);
 
+		if (line_unpack(con, tmp, con->size_x) < 0)
+			goto end_sbpos;
 		if (tmp->size < con->size_x)
 			if (line_resize(con, tmp, con->size_x) < 0)
 				goto end_sbpos;

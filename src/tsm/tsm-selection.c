@@ -67,6 +67,7 @@ static void selection_set(struct tsm_screen *con, struct selection_pos *sel,
 			  unsigned int x, unsigned int y)
 {
 	struct line *line;
+	struct cell scratch;
 
 	sel->x = x;
 
@@ -84,14 +85,15 @@ static void selection_set(struct tsm_screen *con, struct selection_pos *sel,
 	/* A wide continuation belongs to the preceding glyph, including when it
 	 * is the only selected cell or the start of a reversed selection. */
 	while (sel->x > 0 && sel->x < sel->line->size &&
-	       !sel->line->cells[sel->x].width)
+	       !line_cell(sel->line, sel->x, &scratch)->width)
 		--sel->x;
 }
 
 static unsigned int selection_class(struct tsm_screen *con, struct line *line, unsigned int x)
 {
  if (x >= line->size) return 0;
- tsm_symbol_t symbol = line->cells[x].ch;
+ struct cell scratch;
+ tsm_symbol_t symbol = line_cell(line, x, &scratch)->ch;
  size_t count;
  const uint32_t *text = tsm_symbol_get(con->sym_table, &symbol, &count);
  uint32_t ch = text && count ? text[0] : ' ';
@@ -103,21 +105,24 @@ static unsigned int selection_class(struct tsm_screen *con, struct line *line, u
 static void unit_range(struct tsm_screen *con, struct selection_pos point, unsigned int unit,
  struct selection_pos *first, struct selection_pos *last)
 {
+ struct cell scratch;
  *first = *last = point;
  if (unit == 2) { first->x = 0; last->x = con->size_x - 1; return; }
  if (unit != 1 || !point.line || point.x >= point.line->size) return;
  unsigned int kind = selection_class(con, point.line, point.x);
  while (first->x > 0) {
   unsigned int x = first->x - 1;
-  while (x > 0 && !point.line->cells[x].width) --x;
+  while (x > 0 && !line_cell(point.line, x, &scratch)->width) --x;
   if (selection_class(con, point.line, x) != kind) break;
   first->x = x;
  }
- unsigned int x = point.x + (point.line->cells[point.x].width ? point.line->cells[point.x].width : 1);
+ unsigned int width = line_cell(point.line, point.x, &scratch)->width;
+ unsigned int x = point.x + (width ? width : 1);
  while (x < con->size_x && x < point.line->size) {
   if (selection_class(con, point.line, x) != kind) break;
   last->x = x;
-  x += point.line->cells[x].width ? point.line->cells[x].width : 1;
+  width = line_cell(point.line, x, &scratch)->width;
+  x += width ? width : 1;
  }
 }
 
@@ -150,9 +155,10 @@ void tsm_screen_selection_reset(struct tsm_screen *con)
 static unsigned int calc_line_len(struct line *line)
 {
 	int i;
+	struct cell scratch;
 
 	for (i = line->size - 1; i >= 0; i--)
-		if (line->cells[i].ch != 0)
+		if (line_cell(line, i, &scratch)->ch != 0)
 			return i + 1;
 	return 0;
 }
@@ -171,11 +177,13 @@ static int copy_line(struct tsm_screen *con, struct line *line,
 	if (end > line_len)
 		end = line_len;
 	for (i = start; i < end; ++i) {
-		tsm_symbol_t symbol = line->cells[i].ch;
+		struct cell scratch;
+		const struct cell *cell = line_cell(line, i, &scratch);
+		tsm_symbol_t symbol = cell->ch;
 		const uint32_t *codepoints;
 		uint32_t space = ' ';
 		size_t length = 1, j;
-		if (!line->cells[i].width)
+		if (!cell->width)
 			continue;
 		codepoints = symbol ? tsm_symbol_get(con->sym_table, &symbol, &length) : &space;
 		for (j = 0; j < length; ++j) {
@@ -274,8 +282,7 @@ static void age_selection_visible(struct tsm_screen *con,
 				to = line->size;
 		}
 
-		for ( ; from < to; ++from)
-			line->cells[from].age = age;
+		line_age_cells(line, from, to, age);
 	}
 }
 

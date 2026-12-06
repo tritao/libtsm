@@ -91,12 +91,50 @@ struct cell {
 struct line {
 	struct shl_dlist list;		/* list node, next/prev are NULL if not in sb */
 	unsigned int size;		/* real width */
-	struct cell *cells;		/* actuall cells */
+	struct cell *cells;		/* actuall cells, NULL while packed */
+	unsigned char *packed;		/* a scrollback line's cells, see line_pack() */
 	uint64_t id;			/* opaque identity for row observers */
 	bool soft_wrapped;
 	uint64_t sb_id;			/* sb ID, 0 if not in sb */
 	tsm_age_t age;			/* age of the whole line */
 };
+
+void line_packed_cell(const struct line *line, unsigned int x,
+		      struct cell *out);
+
+struct tsm_screen;
+/* Cell x of any line for drawing, x below the screen width: past the line's
+ * stored cells, a blank (in a packed line's tail attributes). */
+const struct cell *line_draw_cell(struct tsm_screen *con,
+				  const struct line *line, unsigned int x,
+				  struct cell *scratch);
+
+/* Cell x (below line->size) of any line, for reading. A packed scrollback
+ * line has no cell array: its cell is decoded into *scratch, with the line's
+ * age. */
+static inline const struct cell *line_cell(const struct line *line,
+					   unsigned int x,
+					   struct cell *scratch)
+{
+	if (line->cells)
+		return &line->cells[x];
+	line_packed_cell(line, x, scratch);
+	return scratch;
+}
+
+/* Marks cells [from, to) of a line changed at age. A packed line has one age
+ * for all of its cells. */
+static inline void line_age_cells(struct line *line, unsigned int from,
+				  unsigned int to, tsm_age_t age)
+{
+	if (!line->cells) {
+		if (from < to)
+			line->age = age;
+		return;
+	}
+	for ( ; from < to; ++from)
+		line->cells[from].age = age;
+}
 
 struct selection_pos {
 	unsigned int x;			/* x offset from the start of the line */
