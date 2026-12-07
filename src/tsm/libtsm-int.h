@@ -123,14 +123,19 @@ static inline const struct cell *line_cell(const struct line *line,
 }
 
 /* Marks cells [from, to) of a line changed at age. A packed line has one age
- * for all of its cells. */
+ * for all of its cells; cells past line->size inherit line->age when drawn. */
 static inline void line_age_cells(struct line *line, unsigned int from,
 				  unsigned int to, tsm_age_t age)
 {
-	if (!line->cells) {
-		if (from < to)
-			line->age = age;
+	if (from >= to)
 		return;
+	if (!line->cells) {
+		line->age = age;
+		return;
+	}
+	if (to > line->size) {
+		line->age = age;
+		to = line->size;
 	}
 	for ( ; from < to; ++from)
 		line->cells[from].age = age;

@@ -216,11 +216,13 @@ static void clear_selection_on_line(struct tsm_screen *con, struct line *line)
 }
 
 /* A scrollback line keeps only the cells that were written. Its trailing
- * blank cells, those that share the attributes of its last cell, are dropped
- * and their attributes kept once as the line's tail: a cell past the stored
- * ones draws as a blank in the tail's attributes, so the line looks the same
- * while its memory is bounded by what was written rather than by the screen
- * width. At least one cell stays.
+ * unwritten cells, those that share the attributes of its last cell, are
+ * dropped and their attributes kept once as the line's tail: a cell between
+ * the stored ones and the line's original width draws as a blank in the tail's
+ * attributes, while columns added by a later widening draw in the screen's
+ * default attributes, so the line looks and copies the same while its memory
+ * is bounded by what was written rather than by the screen width. At least one
+ * cell stays.
  *
  * What stays is packed, since a struct cell is 24 bytes while most scrollback
  * cells share their attributes with their neighbours and hold a narrow
@@ -232,7 +234,8 @@ static void clear_selection_on_line(struct tsm_screen *con, struct line *line)
 struct line_pack {
 	uint32_t runs;			/* number of attribute runs */
 	uint32_t wide;			/* 32-bit symbols and widths */
-	struct tsm_screen_attr tail;	/* attributes past the stored cells */
+	uint32_t orig_width;		/* width before trimming trailing blanks */
+	struct tsm_screen_attr tail;	/* attributes for [line->size, orig_width) */
 };
 
 struct line_pack_run {
@@ -284,22 +287,26 @@ const struct cell *line_draw_cell(struct tsm_screen *con,
 	if (x < line->size)
 		return line_cell(line, x, scratch);
 	screen_cell_init(con, scratch);
-	if (line->packed)
-		memcpy(&scratch->attr,
-		       &((const struct line_pack *)line->packed)->tail,
-		       sizeof(scratch->attr));
+	scratch->age = line->age;
+	if (line->packed) {
+		const struct line_pack *pack =
+			(const struct line_pack *)line->packed;
+		if (x < pack->orig_width)
+			memcpy(&scratch->attr, &pack->tail,
+			       sizeof(scratch->attr));
+	}
 	return scratch;
 }
 
-static bool cell_blank(const struct cell *cell)
+static bool cell_unwritten(const struct cell *cell)
 {
-	return (cell->ch == 0 || (cell->ch == ' ' && !cell->attr.underline)) &&
-	       cell->width == 1;
+	return cell->ch == 0 && cell->width == 1;
 }
 
 static void line_pack(struct tsm_screen *con, struct line *line)
 {
-	unsigned int size = line->size, x, runs = 1;
+	unsigned int orig_width = line->size;
+	unsigned int size = orig_width, x, runs = 1;
 	bool wide = false;
 	struct line_pack *pack;
 	struct line_pack_run *run;
@@ -313,11 +320,14 @@ static void line_pack(struct tsm_screen *con, struct line *line)
 	 * resize would have given its new cells. */
 	memcpy(&tail, &con->def_attr, sizeof(tail));
 	/* A soft-wrapped line's blanks run on into the next line: they stay. */
-	if (!line->soft_wrapped && cell_blank(&line->cells[size - 1])) {
+	if (!line->soft_wrapped && cell_unwritten(&line->cells[size - 1])) {
 		memcpy(&tail, &line->cells[size - 1].attr, sizeof(tail));
-		while (size > 1 && cell_blank(&line->cells[size - 1]) &&
-		       !memcmp(&line->cells[size - 1].attr, &tail, sizeof(tail)))
+		while (size > 1 && cell_unwritten(&line->cells[size - 1]) &&
+		       !memcmp(&line->cells[size - 1].attr, &tail, sizeof(tail))) {
+			if (line->cells[size - 1].age > age)
+				age = line->cells[size - 1].age;
 			--size;
+		}
 	}
 	for (x = 0; x < size; ++x) {
 		const struct cell *cell = &line->cells[x];
@@ -335,6 +345,7 @@ static void line_pack(struct tsm_screen *con, struct line *line)
 		return;
 	pack->runs = runs;
 	pack->wide = wide;
+	pack->orig_width = orig_width;
 	memcpy(&pack->tail, &tail, sizeof(tail));
 	run = pack_runs(pack);
 	symbols = pack_symbols(pack);
@@ -362,11 +373,14 @@ static void line_pack(struct tsm_screen *con, struct line *line)
 	line->age = age;
 }
 
-/* Gives a packed line its cell array back, at least width cells wide: the
- * cells past the stored ones are blanks in the tail's attributes. */
+/* Gives a packed line its cell array back, at least width (and its original
+ * packed width) cells wide: the cells between the stored ones and the original
+ * width are blanks in the tail's attributes, and any newly widened cells take
+ * the screen's default attributes. */
 static int line_unpack(struct tsm_screen *con, struct line *line,
 		       unsigned int width)
 {
+	const struct line_pack *pack = (const struct line_pack *)line->packed;
 	struct cell *cells;
 	unsigned int x;
 
@@ -374,6 +388,8 @@ static int line_unpack(struct tsm_screen *con, struct line *line,
 		return 0;
 	if (width < line->size)
 		width = line->size;
+	if (pack && width < pack->orig_width)
+		width = pack->orig_width;
 	cells = malloc(width * sizeof(struct cell));
 	if (!cells)
 		return -ENOMEM;
@@ -724,6 +740,8 @@ int tsm_screen_new(struct tsm_screen **out, tsm_log_t log, void *log_data)
 	con->llog_data = log_data;
 	con->age_cnt = 1;
 	con->age = con->age_cnt;
+	con->def_attr.fccode = TSM_COLOR_FOREGROUND;
+	con->def_attr.bccode = TSM_COLOR_BACKGROUND;
 	con->def_attr.fr = 255;
 	con->def_attr.fg = 255;
 	con->def_attr.fb = 255;

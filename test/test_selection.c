@@ -940,6 +940,121 @@ START_TEST(test_selection_combining_caller_buffer)
 }
 END_TEST
 
+START_TEST(test_selection_packed_trailing_spaces)
+{
+	struct tsm_screen *screen;
+	char *str = NULL;
+	int r;
+
+	ck_assert_int_eq(tsm_screen_new(&screen, NULL, NULL), 0);
+	ck_assert_int_eq(tsm_screen_resize(screen, 20, 3), 0);
+	tsm_screen_set_max_sb(screen, 10);
+
+	write_string(screen, "hello   ");
+	tsm_screen_newline(screen);
+	write_string(screen, "     ");
+
+	/* Baseline on-screen copy preserves explicitly written trailing spaces. */
+	tsm_screen_selection_start(screen, 0, 0);
+	tsm_screen_selection_target(screen, 19, 0);
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 8);
+	ck_assert_str_eq("hello   ", str);
+	free(str);
+	str = NULL;
+
+	tsm_screen_selection_start(screen, 0, 1);
+	tsm_screen_selection_target(screen, 19, 1);
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 5);
+	ck_assert_str_eq("     ", str);
+	free(str);
+	str = NULL;
+	tsm_screen_selection_reset(screen);
+
+	/* Scroll both rows into packed scrollback and verify identical copy. */
+	tsm_screen_newline(screen);
+	tsm_screen_newline(screen);
+	tsm_screen_newline(screen);
+	ck_assert_uint_eq(tsm_screen_sb_get_line_count(screen), 2);
+	tsm_screen_sb_up(screen, 2);
+
+	tsm_screen_selection_start(screen, 0, 0);
+	tsm_screen_selection_target(screen, 19, 0);
+	ck_assert_ptr_ne(screen->sel_start.line->packed, NULL);
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 8);
+	ck_assert_str_eq("hello   ", str);
+	free(str);
+	str = NULL;
+
+	tsm_screen_selection_start(screen, 0, 1);
+	tsm_screen_selection_target(screen, 19, 1);
+	ck_assert_ptr_ne(screen->sel_start.line->packed, NULL);
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 5);
+	ck_assert_str_eq("     ", str);
+	free(str);
+	str = NULL;
+
+	tsm_screen_unref(screen);
+}
+END_TEST
+
+START_TEST(test_selection_packed_word_blank_tail)
+{
+	struct tsm_screen *screen;
+	char *str = NULL;
+	int r;
+
+	ck_assert_int_eq(tsm_screen_new(&screen, NULL, NULL), 0);
+	ck_assert_int_eq(tsm_screen_resize(screen, 20, 3), 0);
+	tsm_screen_set_max_sb(screen, 10);
+
+	write_string(screen, "hello");
+	tsm_screen_newline(screen);
+	write_string(screen, "world   ");
+	tsm_screen_newline(screen);
+	/* Row 2 left empty, then push all 3 lines into packed scrollback. */
+	tsm_screen_newline(screen);
+	tsm_screen_newline(screen);
+	tsm_screen_newline(screen);
+	ck_assert_uint_eq(tsm_screen_sb_get_line_count(screen), 3);
+	tsm_screen_sb_up(screen, 3);
+
+	/* Double-click in the blank tail past "hello" selects [5, 19]. */
+	tsm_screen_selection_word(screen, 12, 0);
+	ck_assert_ptr_ne(screen->sel_start.line->packed, NULL);
+	ck_assert_uint_eq(screen->sel_start.x, 5);
+	ck_assert_uint_eq(screen->sel_end.x, 19);
+
+	/* Double-click in the blank tail past "world   " includes the trailing
+	 * spaces and extends across the full width [5, 19]. */
+	tsm_screen_selection_word(screen, 12, 1);
+	ck_assert_ptr_ne(screen->sel_start.line->packed, NULL);
+	ck_assert_uint_eq(screen->sel_start.x, 5);
+	ck_assert_uint_eq(screen->sel_end.x, 19);
+	r = tsm_screen_selection_copy(screen, &str);
+	ck_assert_int_eq(r, 3);
+	ck_assert_str_eq("   ", str);
+	free(str);
+	str = NULL;
+
+	/* Double-click on a stored trailing space also extends to con->size_x - 1. */
+	tsm_screen_selection_word(screen, 6, 1);
+	ck_assert_uint_eq(screen->sel_start.x, 5);
+	ck_assert_uint_eq(screen->sel_end.x, 19);
+
+	/* Double-click on an empty packed line selects the whole row [0, 19]. */
+	tsm_screen_selection_word(screen, 10, 2);
+	ck_assert_ptr_ne(screen->sel_start.line->packed, NULL);
+	ck_assert_uint_eq(screen->sel_start.x, 0);
+	ck_assert_uint_eq(screen->sel_end.x, 19);
+
+	tsm_screen_unref(screen);
+}
+END_TEST
+
 TEST_DEFINE_CASE(misc)
 	TEST(test_selection_combining_caller_buffer)
 	TEST(test_screen_copy_incomplete)
@@ -955,6 +1070,8 @@ TEST_DEFINE_CASE(misc)
 	TEST(test_screen_copy_lines_sb_scrolled)
 	TEST(test_screen_copy_lines_sb_scrolled_cut_off)
 	TEST(test_screen_robustness)
+	TEST(test_selection_packed_trailing_spaces)
+	TEST(test_selection_packed_word_blank_tail)
 TEST_END_CASE
 
 TEST_DEFINE(

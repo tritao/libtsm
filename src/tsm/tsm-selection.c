@@ -108,20 +108,20 @@ static void unit_range(struct tsm_screen *con, struct selection_pos point, unsig
  struct cell scratch;
  *first = *last = point;
  if (unit == 2) { first->x = 0; last->x = con->size_x - 1; return; }
- if (unit != 1 || !point.line || point.x >= point.line->size) return;
+ if (unit != 1 || !point.line || point.x >= con->size_x) return;
  unsigned int kind = selection_class(con, point.line, point.x);
  while (first->x > 0) {
   unsigned int x = first->x - 1;
-  while (x > 0 && !line_cell(point.line, x, &scratch)->width) --x;
+  while (x > 0 && x < point.line->size && !line_cell(point.line, x, &scratch)->width) --x;
   if (selection_class(con, point.line, x) != kind) break;
   first->x = x;
  }
- unsigned int width = line_cell(point.line, point.x, &scratch)->width;
+ unsigned int width = point.x < point.line->size ? line_cell(point.line, point.x, &scratch)->width : 1;
  unsigned int x = point.x + (width ? width : 1);
- while (x < con->size_x && x < point.line->size) {
+ while (x < con->size_x) {
   if (selection_class(con, point.line, x) != kind) break;
   last->x = x;
-  width = line_cell(point.line, x, &scratch)->width;
+  width = x < point.line->size ? line_cell(point.line, x, &scratch)->width : 1;
   x += width ? width : 1;
  }
 }
@@ -244,7 +244,7 @@ static void age_selection_visible(struct tsm_screen *con,
 	struct line *line, *next_line = NULL;
 	unsigned int i, k = 0;
 
-	if (!con || !start || !end || !start->line || !end->line)
+	if (!con || !con->size_x || !start || !end || !start->line || !end->line)
 		return;
 
 	next_line = con->sb.pos;
@@ -264,22 +264,22 @@ static void age_selection_visible(struct tsm_screen *con,
 			continue;
 
 		if (line == start->line && line == end->line) {
-			from = start->x < line->size ? start->x : line->size;
-			to = end->x + 1 < line->size ? end->x + 1 : line->size;
+			from = start->x < con->size_x ? start->x : con->size_x;
+			to = end->x < con->size_x ? end->x + 1 : con->size_x;
 		} else if (line == start->line) {
-			from = start->x < line->size ? start->x : line->size;
-			to = line->size;
+			from = start->x < con->size_x ? start->x : con->size_x;
+			to = con->size_x;
 		} else if (line == end->line) {
 			from = 0;
-			to = end->x + 1 < line->size ? end->x + 1 : line->size;
+			to = end->x < con->size_x ? end->x + 1 : con->size_x;
 		} else {
 			line_start.x = 0;
 			line_start.line = line;
-			line_end.x = line->size - 1;
+			line_end.x = con->size_x - 1;
 			line_end.line = line;
 			if (selection_is_before(con, start, &line_start) &&
 			    selection_is_before(con, &line_end, end))
-				to = line->size;
+				to = con->size_x;
 		}
 
 		line_age_cells(line, from, to, age);
