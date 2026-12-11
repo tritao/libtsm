@@ -31,6 +31,7 @@
  */
 
 #include <inttypes.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,7 @@
 static tsm_age_t screen_draw(struct tsm_screen *con,
 			     tsm_age_t since,
 			     bool filter,
+			     unsigned int extra_rows,
 			     tsm_screen_draw_cb draw_cb,
 			     void *data)
 {
@@ -89,14 +91,20 @@ static tsm_age_t screen_draw(struct tsm_screen *con,
 			in_sel = !in_sel;
 	}
 
-	for (i = 0; i < con->size_y; ++i) {
+	unsigned int extra = con->sb.pos ? extra_rows : 0;
+	if (extra > UINT_MAX - con->size_y)
+		extra = UINT_MAX - con->size_y;
+	unsigned int row_limit = con->size_y + extra;
+	for (i = 0; i < row_limit; ++i) {
 		if (next_line) {
 			line = next_line;
 			next_line = shl_dlist_next(next_line, &con->sb.list,
 							struct line, list);
-		} else {
+		} else if (k < con->size_y) {
 			line = con->lines[k];
 			k++;
+		} else {
+			break;
 		}
 
 		if (con->sel_active) {
@@ -201,7 +209,16 @@ SHL_EXPORT
 tsm_age_t tsm_screen_draw(struct tsm_screen *con, tsm_screen_draw_cb draw_cb,
 			  void *data)
 {
-	return screen_draw(con, 0, false, draw_cb, data);
+	return screen_draw(con, 0, false, 0, draw_cb, data);
+}
+
+SHL_EXPORT
+tsm_age_t tsm_screen_draw_with_peek(struct tsm_screen *con,
+				    unsigned int extra_rows,
+				    tsm_screen_draw_cb draw_cb,
+				    void *data)
+{
+	return screen_draw(con, 0, false, extra_rows, draw_cb, data);
 }
 
 SHL_EXPORT
@@ -231,7 +248,7 @@ tsm_age_t tsm_screen_draw_scrollback(struct tsm_screen *con,
 		con->sb.pos = NULL;
 		con->sb.pos_num = con->sb.count;
 	}
-	age = screen_draw(con, 0, false, draw_cb, data);
+	age = screen_draw(con, 0, false, 0, draw_cb, data);
 	con->sb.pos = saved_pos;
 	con->sb.pos_num = saved_pos_num;
 	return age;
@@ -241,7 +258,7 @@ SHL_EXPORT
 tsm_age_t tsm_screen_draw_since(struct tsm_screen *con, tsm_age_t since,
 				 tsm_screen_draw_cb draw_cb, void *data)
 {
-	return screen_draw(con, since, true, draw_cb, data);
+	return screen_draw(con, since, true, 0, draw_cb, data);
 }
 
 static void color_dim(struct tsm_screen_color  *out, const struct tsm_screen_color *fg, const struct tsm_screen_color *bg)

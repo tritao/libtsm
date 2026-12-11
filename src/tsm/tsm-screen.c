@@ -853,20 +853,26 @@ static struct line *get_visible_line(struct tsm_screen *con,
 	struct line *scroll_line;
 	unsigned int main_row = 0;
 	unsigned int index;
+	unsigned int limit;
 
-	if (!con || row >= con->size_y)
+	if (!con)
+		return NULL;
+	limit = con->size_y + (con->sb.pos ? 1 : 0);
+	if (row >= limit)
 		return NULL;
 
 	scroll_line = con->sb.pos;
-	for (index = 0; index < con->size_y; ++index) {
+	for (index = 0; index < limit; ++index) {
 		struct line *line;
 
 		if (scroll_line) {
 			line = scroll_line;
 			scroll_line = shl_dlist_next(scroll_line, &con->sb.list,
 						     struct line, list);
-		} else {
+		} else if (main_row < con->size_y) {
 			line = con->lines[main_row++];
+		} else {
+			return NULL;
 		}
 
 		if (index == row)

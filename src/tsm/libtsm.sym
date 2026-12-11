@@ -192,3 +192,8 @@ LIBTSM_4_12 {
 global:
 	tsm_vte_get_win32_input_mode;
 } LIBTSM_4_11;
+
+LIBTSM_4_13 {
+global:
+	tsm_screen_draw_with_peek;
+} LIBTSM_4_12;

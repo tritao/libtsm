@@ -242,9 +242,10 @@ TSM_API void tsm_screen_unref(struct tsm_screen *con);
 
 TSM_API unsigned int tsm_screen_get_width(struct tsm_screen *con);
 TSM_API unsigned int tsm_screen_get_height(struct tsm_screen *con);
-/* Return an opaque identity for the line currently visible at @p row. The
- * value is only useful for comparing rows between snapshots; callers must not
- * interpret it or retain any associated storage. */
+/* Return an opaque identity for the line currently visible at @p row, or at
+ * @p row == size_y for the +1 bottom peek row while scrolled into scrollback.
+ * The value is only useful for comparing rows between snapshots; callers must
+ * not interpret it or retain any associated storage. */
 TSM_API uint64_t tsm_screen_get_row_id(struct tsm_screen *con,
                                        unsigned int row);
 TSM_API int tsm_screen_resize(struct tsm_screen *con, unsigned int x,
@@ -335,6 +336,14 @@ TSM_API int tsm_screen_selection_copy(struct tsm_screen *con, char **out);
 TSM_API tsm_age_t tsm_screen_draw(struct tsm_screen *con,
 				  tsm_screen_draw_cb draw_cb,
 				  void *data);
+
+/* Draw the current viewport plus up to @extra_rows immediately following lines
+ * when scrolled into scrollback (e.g. 1 bottom peek row for sub-row smooth
+ * scrolling). When at the live bottom, draws exactly the viewport. */
+TSM_API tsm_age_t tsm_screen_draw_with_peek(struct tsm_screen *con,
+					    unsigned int extra_rows,
+					    tsm_screen_draw_cb draw_cb,
+					    void *data);
 
 /* Draw a viewport at @scrollback lines from the active screen without
  * changing the public scrollback position or screen age. */
